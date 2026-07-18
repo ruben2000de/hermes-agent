@@ -9,7 +9,8 @@ import {
   filePathFromMediaPath,
   gatewayMediaDataUrl,
   isRemoteGateway,
-  mediaExternalUrl
+  mediaExternalUrl,
+  mediaPlaybackUrl
 } from './media'
 
 describe('isRemoteGateway', () => {
@@ -59,19 +60,51 @@ describe('mediaExternalUrl', () => {
     expect(mediaExternalUrl('file:///tmp/a.png')).toBe('file:///tmp/a.png')
   })
 
-  it('rewrites gateway-local paths to an authenticated download URL', () => {
+  it('does not embed a remote session token in an external file URL', () => {
     $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 's e/cret' } as never)
-    expect(mediaExternalUrl('file:///tmp/a b.png')).toBe(
-      'https://gw/api/files/download?path=%2Ftmp%2Fa%20b.png&token=s%20e%2Fcret'
-    )
-    expect(mediaExternalUrl('/tmp/a b.png')).toBe(
-      'https://gw/api/files/download?path=%2Ftmp%2Fa%20b.png&token=s%20e%2Fcret'
-    )
+    const url = mediaExternalUrl('file:///tmp/a b.png')
+
+    expect(url).toBe('file:///tmp/a b.png')
+    expect(url).not.toContain('cret')
   })
 
   it('falls back to file:// when remote connection lacks a token', () => {
     $connection.set({ mode: 'remote', baseUrl: 'https://gw' } as never)
     expect(mediaExternalUrl('/tmp/a.png')).toBe('file:///tmp/a.png')
+  })
+})
+
+describe('mediaPlaybackUrl', () => {
+  afterEach(() => {
+    $connection.set(null)
+  })
+
+  it('routes OAuth gateway video through the scoped Electron media proxy without credentials', () => {
+    $connection.set({
+      authMode: 'oauth',
+      baseUrl: 'http://192.168.178.57:9119',
+      mode: 'remote',
+      profile: 'garuda',
+      token: ''
+    } as never)
+
+    const url = mediaPlaybackUrl('/opt/data/downloads/demo video.mp4')
+
+    expect(url).toBe(
+      'hermes-media://stream/%2Fopt%2Fdata%2Fdownloads%2Fdemo%20video.mp4?gateway=http%3A%2F%2F192.168.178.57%3A9119&profile=garuda'
+    )
+    expect(url).not.toContain('token')
+  })
+
+  it('routes token gateway video through the scoped Electron media proxy without credentials', () => {
+    $connection.set({ authMode: 'token', mode: 'remote', baseUrl: 'https://gw', token: 's e/cret' } as never)
+
+    const url = mediaPlaybackUrl('/opt/data/downloads/demo video.mp4')
+
+    expect(url).toBe(
+      'hermes-media://stream/%2Fopt%2Fdata%2Fdownloads%2Fdemo%20video.mp4?gateway=https%3A%2F%2Fgw'
+    )
+    expect(url).not.toContain('cret')
   })
 })
 
@@ -143,6 +176,51 @@ describe('downloadGatewayMediaFile', () => {
       path: '/api/fs/read-data-url?path=%2FUsers%2Fme%2Fproject%2Freport.md'
     })
     expect(clickSpy).toHaveBeenCalledOnce()
+  })
+
+  it('streams OAuth gateway files through the scoped native media downloader', async () => {
+    const downloadMedia = vi.fn(async (_url: string) => true)
+    vi.stubGlobal('window', { hermesDesktop: { api, downloadMedia }, setTimeout: vi.fn() })
+    $connection.set({
+      authMode: 'oauth',
+      mode: 'remote',
+      baseUrl: 'https://gw',
+      profile: 'garuda',
+      token: ''
+    } as never)
+
+    await downloadGatewayMediaFile('/opt/data/downloads/demo video.mp4')
+
+    expect(downloadMedia).toHaveBeenCalledWith(
+      'hermes-media://stream/%2Fopt%2Fdata%2Fdownloads%2Fdemo%20video.mp4?gateway=https%3A%2F%2Fgw&profile=garuda'
+    )
+    expect(api).not.toHaveBeenCalled()
+    expect(clickSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not expose a token when downloading gateway media', async () => {
+    const downloadMedia = vi.fn(async (_url: string) => true)
+    vi.stubGlobal('window', { hermesDesktop: { api, downloadMedia }, setTimeout: vi.fn() })
+    $connection.set({ authMode: 'token', mode: 'remote', baseUrl: 'https://gw', token: 's e/cret' } as never)
+
+    await downloadGatewayMediaFile('/opt/data/downloads/demo video.mp4')
+
+    expect(downloadMedia).toHaveBeenCalledOnce()
+    expect(downloadMedia.mock.calls[0]?.[0]).not.toContain('cret')
+  })
+
+  it('streams non-media gateway artifacts through the native downloader', async () => {
+    const downloadMedia = vi.fn(async (_url: string) => true)
+    vi.stubGlobal('window', { hermesDesktop: { api, downloadMedia }, setTimeout: vi.fn() })
+    $connection.set({ authMode: 'oauth', mode: 'remote', baseUrl: 'https://gw', token: '' } as never)
+
+    await downloadGatewayMediaFile('/opt/data/downloads/report.pdf')
+
+    expect(downloadMedia).toHaveBeenCalledWith(
+      'hermes-media://stream/%2Fopt%2Fdata%2Fdownloads%2Freport.pdf?gateway=https%3A%2F%2Fgw'
+    )
+    expect(api).not.toHaveBeenCalled()
+    expect(clickSpy).not.toHaveBeenCalled()
   })
 
   it('rejects when the gateway refuses the file read', async () => {

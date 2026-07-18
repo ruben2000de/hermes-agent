@@ -106,6 +106,7 @@ import { createLinkTitleWindow, guardLinkTitleSession, readLinkTitleWindowTitle 
 import { ensureMainWindow } from './main-window-lifecycle'
 import { serializeJsonBody, setJsonRequestHeaders } from './oauth-net-request'
 import { decideProfileDeleteAction, profileNameFromDeleteRequest, resolveRouteProfile } from './profile-delete-routing'
+import { parseRemoteMediaTarget, saveRemoteMediaToDirectory, serveRemoteMediaRequest } from './remote-media'
 import {
   buildSessionWindowUrl,
   chatWindowWebPreferences,
@@ -902,12 +903,38 @@ protocol.registerSchemesAsPrivileged([
 
 function registerMediaProtocol() {
   protocol.handle(MEDIA_PROTOCOL, async request => {
+    let requestUrl
+
+    try {
+      requestUrl = new URL(request.url)
+    } catch {
+      return new Response('Media not found', { status: 404 })
+    }
+
+    if (requestUrl.searchParams.has('gateway')) {
+      let target
+
+      try {
+        target = parseRemoteMediaTarget(request.url)
+      } catch {
+        return new Response('Invalid remote media request', { status: 400 })
+      }
+
+      if (!STREAMABLE_MEDIA_EXTS.has(path.extname(target.filePath).toLowerCase())) {
+        return new Response('Unsupported media type', { status: 415 })
+      }
+
+      try {
+        return await serveRemoteMediaRequest(request, remoteMediaRuntime())
+      } catch {
+        return new Response('Remote media unavailable', { status: 502 })
+      }
+    }
+
     let resolvedPath
 
     try {
-      const url = new URL(request.url)
-
-      const filePath = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+      const filePath = decodeURIComponent(requestUrl.pathname.replace(/^\/+/, ''))
 
       ;({ resolvedPath } = await resolveReadableFileForIpc(filePath, { purpose: 'Media stream' }))
     } catch {
@@ -926,6 +953,38 @@ function registerMediaProtocol() {
       headers: request.headers
     })
   })
+}
+
+function remoteMediaRuntime() {
+  return {
+    oauthFetch: (url, init) => {
+      const oauth = getOauthSession()
+
+      if (!oauth) {
+        throw new Error('OAuth session partition is unavailable.')
+      }
+
+      return oauth.fetch(url, init)
+    },
+    resolveConnection: resolveRemoteMediaConnection,
+    tokenFetch: (url, init) => electronNet.fetch(url, init)
+  }
+}
+
+async function resolveRemoteMediaConnection(profile?: string) {
+  const remote = resolveRemoteBackendConfig(profile || primaryProfileKey())
+
+  if (!remote) {
+    throw new Error('Remote media profile is not configured')
+  }
+
+  return {
+    authMode: remote.authMode === 'oauth' ? ('oauth' as const) : ('token' as const),
+    baseUrl: normalizeRemoteBaseUrl(remote.url),
+    mode: 'remote' as const,
+    source: remote.source,
+    token: remote.token
+  }
 }
 
 let mainWindow = null
@@ -6275,14 +6334,14 @@ async function buildRemoteConnection(rawUrl, authMode, token, source) {
   }
 }
 
-// Resolve the remote backend for a given profile, or null when that profile
-// should run a LOCAL backend. Precedence:
+// Select the saved remote config for a profile without probing, minting a
+// WebSocket ticket, or starting a backend. Precedence:
 //   1. explicit per-profile remote override (connection.json `profiles[name]`)
 //   2. env override (HERMES_DESKTOP_REMOTE_URL/_TOKEN) — applies app-wide
 //   3. global remote (connection.json `mode: 'remote'`)
 // A null/empty profile resolves the env/global remote, so legacy callers and
 // the connection test (which pass no profile) are unchanged.
-async function resolveRemoteBackend(profile) {
+function resolveRemoteBackendConfig(profile) {
   const config = readDesktopConnectionConfig()
 
   // 1. Per-profile override — "a profile with its own remote host". Wins even
@@ -6293,7 +6352,7 @@ async function resolveRemoteBackend(profile) {
   if (override) {
     const token = override.authMode === 'oauth' ? null : decryptDesktopSecret(override.token)
 
-    return buildRemoteConnection(override.url, override.authMode, token, 'profile')
+    return { authMode: override.authMode, source: 'profile', token, url: override.url }
   }
 
   // 2. Env override (global, token-auth only).
@@ -6308,7 +6367,7 @@ async function resolveRemoteBackend(profile) {
       )
     }
 
-    return buildRemoteConnection(rawEnvUrl, 'token', rawEnvToken, 'env')
+    return { authMode: 'token', source: 'env', token: rawEnvToken, url: rawEnvUrl }
   }
 
   // 3. Global remote (or cloud — cloud resolves to a remote backend, Q6).
@@ -6319,7 +6378,17 @@ async function resolveRemoteBackend(profile) {
   const authMode = normAuthMode(config.remote?.authMode)
   const token = authMode === 'oauth' ? null : decryptDesktopSecret(config.remote?.token)
 
-  return buildRemoteConnection(config.remote?.url, authMode, token, 'settings')
+  return { authMode, source: 'settings', token, url: config.remote?.url }
+}
+
+async function resolveRemoteBackend(profile) {
+  const remote = resolveRemoteBackendConfig(profile)
+
+  if (!remote) {
+    return null
+  }
+
+  return buildRemoteConnection(remote.url, remote.authMode, remote.token, remote.source)
 }
 
 // A remote profile's sessions live on its remote host's state.db, not on a local
@@ -6952,6 +7021,7 @@ async function startHermes() {
       return {
         baseUrl: remote.baseUrl,
         mode: 'remote',
+        profile: primaryProfileKey(),
         source: remote.source,
         authMode: remote.authMode || 'token',
         token: remote.token,
@@ -8357,6 +8427,14 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
 
 ipcMain.handle('hermes:writeClipboard', (_event, text) => {
   clipboard.writeText(String(text || ''))
+
+  return true
+})
+
+ipcMain.handle('hermes:downloadMedia', async (_event, rawUrl) => {
+  const url = String(rawUrl || '')
+
+  await saveRemoteMediaToDirectory(url, app.getPath('downloads'), remoteMediaRuntime())
 
   return true
 })

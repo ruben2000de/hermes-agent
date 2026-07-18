@@ -58,22 +58,12 @@ export function mediaMarkdownHref(path: string): string {
   return `#media:${encodeURIComponent(path)}`
 }
 
-// Resolve a media path to a URL the shell can open. Remote mode rewrites
-// gateway-local paths to an authenticated /api/files/download URL (the file
-// lives on the gateway, not this disk); local mode keeps the file:// form.
+// Resolve a media path to a URL the operating-system shell can open. Gateway
+// files are downloaded through the native main-process bridge instead, so this
+// helper must never put remote credentials into renderer-visible URLs.
 export function mediaExternalUrl(path: string): string {
   if (/^https?:/i.test(path)) {
     return path
-  }
-
-  if (isRemoteGateway()) {
-    const conn = $connection.get()
-
-    if (conn?.baseUrl && conn.token) {
-      const file = encodeURIComponent(filePathFromMediaPath(path))
-
-      return `${conn.baseUrl}/api/files/download?path=${file}&token=${encodeURIComponent(conn.token)}`
-    }
   }
 
   return /^file:/i.test(path) ? path : `file://${path}`
@@ -84,6 +74,18 @@ export function mediaExternalUrl(path: string): string {
 // URL size cap and supports seeking. `path` may be a plain path or `file://…`.
 export function mediaStreamUrl(path: string): string {
   return `hermes-media://stream/${encodeURIComponent(filePathFromMediaPath(path))}`
+}
+
+export function mediaPlaybackUrl(path: string): string {
+  const connection = $connection.get()
+
+  if (connection?.mode === 'remote' && connection.baseUrl) {
+    const profile = connection.profile ? `&profile=${encodeURIComponent(connection.profile)}` : ''
+
+    return `${mediaStreamUrl(path)}?gateway=${encodeURIComponent(connection.baseUrl)}${profile}`
+  }
+
+  return isRemoteGateway() ? mediaExternalUrl(path) : mediaStreamUrl(path)
 }
 
 export function mediaPathFromMarkdownHref(href?: string): string | null {
@@ -125,9 +127,20 @@ export async function gatewayMediaDataUrl(path: string): Promise<string> {
 }
 
 // Remote-mode replacement for opening gateway-local file paths with file://.
-// The file lives on the gateway, so fetch it over the authenticated fs bridge
-// and hand the bytes to the local browser shell as a download.
+// New desktop shells stream the authenticated download through Electron so
+// large files bypass the data-URL cap. Keep the data-URL path as a compatibility
+// fallback for an older preload that does not expose the native capability.
 export async function downloadGatewayMediaFile(path: string): Promise<void> {
+  const downloadUrl = mediaPlaybackUrl(path)
+
+  if (isRemoteGateway() && window.hermesDesktop?.downloadMedia) {
+    if (!(await window.hermesDesktop.downloadMedia(downloadUrl))) {
+      throw new Error('Desktop download did not start')
+    }
+
+    return
+  }
+
   const dataUrl = await readDesktopFileDataUrl(filePathFromMediaPath(path))
 
   if (!dataUrl) {

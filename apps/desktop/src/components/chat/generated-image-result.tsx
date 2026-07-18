@@ -7,7 +7,14 @@ import { ImageActionButton, ImageLightbox } from '@/components/chat/zoomable-ima
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
 import { generatedImageFromResult } from '@/lib/generated-images'
-import { filePathFromMediaPath, gatewayMediaDataUrl, isRemoteGateway, mediaExternalUrl, mediaName } from '@/lib/media'
+import {
+  downloadGatewayMediaFile,
+  filePathFromMediaPath,
+  gatewayMediaDataUrl,
+  isRemoteGateway,
+  mediaExternalUrl,
+  mediaName
+} from '@/lib/media'
 import { cn } from '@/lib/utils'
 
 // Aspect hint from the tool args sizes the frame *before* the image loads, so
@@ -59,6 +66,7 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
   const [loaded, setLoaded] = useState(false)
   const [canvasGone, setCanvasGone] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [openFailed, setOpenFailed] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const { download, saving } = useImageDownload(src)
 
@@ -70,6 +78,7 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
   useEffect(() => {
     let cancelled = false
     setFailed(false)
+    setOpenFailed(false)
     setLoaded(false)
     setCanvasGone(false)
     setSrc(image && isInlineSrc(image) ? image : '')
@@ -95,16 +104,25 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
 
   if (failed && image) {
     return (
-      <a
-        className="mt-2 inline-block font-semibold text-foreground underline underline-offset-4 decoration-current/20 wrap-anywhere"
-        href="#"
-        onClick={event => {
-          event.preventDefault()
-          void window.hermesDesktop?.openExternal(mediaExternalUrl(image))
-        }}
-      >
-        {copy.openImage}: {mediaName(image)}
-      </a>
+      <span className="block">
+        <a
+          className="mt-2 inline-block font-semibold text-foreground underline underline-offset-4 decoration-current/20 wrap-anywhere"
+          href="#"
+          onClick={event => {
+            event.preventDefault()
+            setOpenFailed(false)
+
+            if (isRemoteGateway() && !isInlineSrc(image)) {
+              void downloadGatewayMediaFile(image).catch(() => setOpenFailed(true))
+            } else {
+              void window.hermesDesktop?.openExternal(mediaExternalUrl(image))
+            }
+          }}
+        >
+          {copy.openImage}: {mediaName(image)}
+        </a>
+        {openFailed && <span className="mt-1 block text-xs text-muted-foreground">{copy.imageDownloadFailed}</span>}
+      </span>
     )
   }
 

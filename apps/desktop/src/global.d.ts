@@ -78,6 +78,7 @@ declare global {
       readFileText: (filePath: string) => Promise<HermesReadFileTextResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
       writeClipboard: (text: string) => Promise<boolean>
+      downloadMedia?: (url: string) => Promise<boolean>
       saveImageFromUrl: (url: string) => Promise<boolean>
       saveImageBuffer: (data: ArrayBuffer | Uint8Array, ext: string) => Promise<string>
       saveClipboardImage: () => Promise<string>
@@ -391,8 +392,8 @@ export interface HermesConnection {
   token: string
   wsUrl: string
   logs: string[]
-  // Set for pool (non-primary) backends so the renderer knows which profile a
-  // connection belongs to.
+  // Set for remote and pool connections so renderer-side requests stay scoped
+  // to the profile the backend connection belongs to.
   profile?: string
   windowButtonPosition: { x: number; y: number } | null
 }
